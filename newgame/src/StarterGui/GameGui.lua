@@ -80,8 +80,8 @@ screenGui.Parent = playerGui
 -- =====================
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Name = "StatusLabel"
-statusLabel.Size = UDim2.new(0, 500 * mobileScale, 0, 40 * mobileScale)
-statusLabel.Position = UDim2.new(0.5, -250 * mobileScale, 0, 20 + mobileYOffset)
+statusLabel.Size = UDim2.new(0, 600 * mobileScale, 0, 40 * mobileScale)
+statusLabel.Position = UDim2.new(0.5, -300 * mobileScale, 0, 20 + mobileYOffset)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Font = Enum.Font.GothamMedium
 statusLabel.TextColor3 = Colors.White
@@ -841,6 +841,9 @@ local function StopDotAnimation()
 	end
 end
 
+-- Min players from server (updated via LobbyUpdate), fallback to 2
+local lobbyMinPlayers = 2
+
 local function StartDotAnimation()
 	StopDotAnimation()
 	
@@ -851,8 +854,11 @@ local function StartDotAnimation()
 			local dotString = string.rep(".", dots)
 			
 			local playerCount = #Players:GetPlayers()
-			if playerCount < 2 then
-				statusLabel.Text = "WAITING FOR PLAYERS" .. dotString
+			if playerCount < lobbyMinPlayers then
+				statusLabel.Text = "WAITING FOR PLAYERS (" .. playerCount .. "/" .. lobbyMinPlayers .. ")" .. dotString
+			else
+				-- Enough players - game will start soon
+				statusLabel.Text = "GAME STARTING SOON" .. dotString
 			end
 			
 			task.wait(0.4)
@@ -1214,9 +1220,30 @@ if remotes then
 		end
 	end)
 	
-	-- Lobby Update
+	-- Lobby Update - show when next game starts (every round in lobby)
 	remotes:WaitForChild("LobbyUpdate").OnClientEvent:Connect(function(data)
-		-- Handled by dot animation
+		-- Only update lobby display when in Lobby or Starting state
+		if currentState ~= "Lobby" and currentState ~= "Starting" then
+			return
+		end
+		
+		-- Server sends countdown during Starting - sync display for late joiners / reliable updates
+		if data.countdownActive and data.countdownValue then
+			-- Transition to Starting if we weren't (fixes late joiners + intermission reliability)
+			if currentState == "Lobby" then
+				SetState("Starting")
+			end
+			StopDotAnimation()
+			statusLabel.Visible = true
+			statusLabel.Text = "GAME STARTING IN: " .. tostring(data.countdownValue)
+			return
+		end
+		
+		-- In Lobby: sync minPlayers for dot animation display
+		if data.minPlayers then
+			lobbyMinPlayers = data.minPlayers
+		end
+		-- Dot animation handles "GAME STARTING SOON" vs "WAITING FOR PLAYERS (X/Y)"
 	end)
 	
 	-- Update Players (track if local player is in the game)
@@ -1255,6 +1282,10 @@ if remotes then
 	
 	-- Start Countdown
 	remotes:WaitForChild("StartCountdown").OnClientEvent:Connect(function(seconds)
+		-- CRITICAL: Set state to Starting first to fix race where we receive this before UpdateGameState
+		-- This ensures the countdown displays reliably (intermission fix)
+		SetState("Starting")
+		
 		StopDotAnimation()
 		StopCountdown()
 		
@@ -1267,7 +1298,8 @@ if remotes then
 				if currentState ~= "Starting" then
 					break
 				end
-				statusLabel.Text = tostring(i)
+				-- Show "Game starting in: X" instead of just the number
+				statusLabel.Text = "GAME STARTING IN: " .. tostring(i)
 				task.wait(1)
 			end
 			-- Only clear if we finished naturally and still in Starting state

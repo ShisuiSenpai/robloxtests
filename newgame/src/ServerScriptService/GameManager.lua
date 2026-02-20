@@ -198,12 +198,18 @@ function GameManager:BroadcastLobbyUpdate()
 	if not lobbyRemote then return end
 	
 	local playerCount = #Players:GetPlayers()
-	
-	lobbyRemote:FireAllClients({
+	local data = {
 		playerCount = playerCount,
 		minPlayers = GameConfig.MIN_PLAYERS_TO_START,
 		canStart = self:CanStartGame()
-	})
+	}
+	-- Include countdown so clients can show "Game starting in: X" every round
+	if self.state == GameState.Starting and self.countdownValue > 0 then
+		data.countdownValue = self.countdownValue
+		data.countdownActive = true
+	end
+	
+	lobbyRemote:FireAllClients(data)
 end
 
 function GameManager:CancelCountdown()
@@ -244,6 +250,9 @@ function GameManager:StartCountdown()
 		
 		-- Wait for the full countdown - count each second properly
 		for i = self.countdownValue, 1, -1 do
+			self.countdownValue = i -- Keep clients updated via LobbyUpdate
+			self:BroadcastLobbyUpdate() -- Sync countdown to all clients every second
+			
 			-- Check if we still have enough players
 			if not self:CanStartGame() then
 				self:CancelCountdown()
