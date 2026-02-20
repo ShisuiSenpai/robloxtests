@@ -172,6 +172,9 @@ end
 
 function GameManager:StartLobbyLoop()
 	task.spawn(function()
+		-- Send immediate lobby update on startup so clients don't wait up to 1 sec for first display
+		self:BroadcastLobbyUpdate()
+		
 		while true do
 			task.wait(1)
 			
@@ -198,12 +201,22 @@ function GameManager:BroadcastLobbyUpdate()
 	if not lobbyRemote then return end
 	
 	local playerCount = #Players:GetPlayers()
-	
-	lobbyRemote:FireAllClients({
+	local payload = {
 		playerCount = playerCount,
 		minPlayers = GameConfig.MIN_PLAYERS_TO_START,
 		canStart = self:CanStartGame()
-	})
+	}
+	
+	-- Include countdown so clients always know when next game starts (fixes intermission not playing for late joiners)
+	if self.state == GameState.Starting and self.countdownValue > 0 then
+		payload.countdownRemaining = self.countdownValue
+		payload.countdownTotal = GameConfig.LOBBY_COUNTDOWN
+		payload.state = "Starting"
+	elseif self.state == GameState.Lobby then
+		payload.state = "Lobby"
+	end
+	
+	lobbyRemote:FireAllClients(payload)
 end
 
 function GameManager:CancelCountdown()
@@ -215,6 +228,7 @@ function GameManager:CancelCountdown()
 	
 	self.state = GameState.Lobby
 	self:BroadcastState()
+	self:BroadcastLobbyUpdate() -- Immediate update so clients show correct lobby state
 	print("[GameManager] Countdown cancelled - not enough players")
 end
 
@@ -231,6 +245,9 @@ function GameManager:StartCountdown()
 	
 	self.countdownValue = GameConfig.LOBBY_COUNTDOWN
 	
+	-- Immediately broadcast lobby update with countdown so clients see it without waiting for next loop
+	self:BroadcastLobbyUpdate()
+	
 	self.countdownThread = task.spawn(function()
 		-- Notify clients to start countdown
 		local countdownRemote = self.remotes:FindFirstChild("StartCountdown")
@@ -244,6 +261,9 @@ function GameManager:StartCountdown()
 		
 		-- Wait for the full countdown - count each second properly
 		for i = self.countdownValue, 1, -1 do
+			-- Update countdown value so LobbyUpdate can broadcast it (fixes late joiners / missed StartCountdown)
+			self.countdownValue = i
+			
 			-- Check if we still have enough players
 			if not self:CanStartGame() then
 				self:CancelCountdown()
@@ -461,6 +481,7 @@ function GameManager:ResetToLobby()
 	
 	-- Broadcast state change to ALL clients
 	self:BroadcastState()
+	self:BroadcastLobbyUpdate() -- Immediate lobby update so clients show countdown/waiting state right away
 	
 	-- Also send empty player list to reset highlights
 	local playersRemote = self.remotes:FindFirstChild("UpdatePlayers")
@@ -520,7 +541,7 @@ function GameManager:BroadcastPlayers(players)
 end
 
 function GameManager:GetGameStateData()
-	return {
+	local data = {
 		state = self.state,
 		category = self.categoryManager:GetCurrentCategory(),
 		phase = self.categoryManager:GetCurrentPhase(),
@@ -528,6 +549,14 @@ function GameManager:GetGameStateData()
 		currentPlayer = self.turnSystem:GetCurrentPlayer(),
 		winner = self.winner
 	}
+	
+	-- Include countdown for clients that request state during Starting (e.g. late joiners)
+	if self.state == GameState.Starting and self.countdownValue > 0 then
+		data.countdownRemaining = self.countdownValue
+		data.countdownTotal = GameConfig.LOBBY_COUNTDOWN
+	end
+	
+	return data
 end
 
 local gameManager = GameManager.new()

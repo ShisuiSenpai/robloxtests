@@ -841,9 +841,11 @@ local function StopDotAnimation()
 	end
 end
 
+local lastLobbyUpdateTime = 0
 local function StartDotAnimation()
 	StopDotAnimation()
 	
+	-- Dot animation only runs when in Lobby with < 2 players; LobbyUpdate is primary source when available
 	dotAnimation = task.spawn(function()
 		local dots = 0
 		while currentState == "Lobby" do
@@ -851,8 +853,9 @@ local function StartDotAnimation()
 			local dotString = string.rep(".", dots)
 			
 			local playerCount = #Players:GetPlayers()
-			if playerCount < 2 then
-				statusLabel.Text = "WAITING FOR PLAYERS" .. dotString
+			-- Only show dot animation when waiting for players; don't overwrite if we got recent LobbyUpdate
+			if playerCount < 2 and (tick() - lastLobbyUpdateTime) > 1.5 then
+				statusLabel.Text = "Waiting for players" .. dotString
 			end
 			
 			task.wait(0.4)
@@ -1016,6 +1019,14 @@ if remotes then
 			isPlayerAliveInGame = true
 			isMyTurn = false
 			inputDisabled = false
+			
+			-- Sync countdown for late joiners (intermission fix) - show immediately if we have countdown data
+			if data.countdownRemaining and data.countdownRemaining > 0 then
+				StopDotAnimation()
+				StopCountdown()
+				statusLabel.Visible = true
+				statusLabel.Text = "Game starting in: " .. tostring(data.countdownRemaining)
+			end
 		end
 		
 		SetState(data.state)
@@ -1214,9 +1225,25 @@ if remotes then
 		end
 	end)
 	
-	-- Lobby Update
+	-- Lobby Update - Primary source for lobby/intermission display (fixes countdown not showing for late joiners)
 	remotes:WaitForChild("LobbyUpdate").OnClientEvent:Connect(function(data)
-		-- Handled by dot animation
+		lastLobbyUpdateTime = tick()
+		
+		-- Update status display based on lobby state - ensures countdown shows every round
+		if currentState == "Lobby" or currentState == "Starting" then
+			statusLabel.Visible = true
+			
+			if currentState == "Starting" and data.countdownRemaining and data.countdownRemaining > 0 then
+				-- Show "Game starting in: X" format
+				statusLabel.Text = "Game starting in: " .. tostring(data.countdownRemaining)
+			elseif currentState == "Lobby" then
+				if data.canStart then
+					statusLabel.Text = "Starting soon..."
+				else
+					statusLabel.Text = "Waiting for players (" .. (data.playerCount or 0) .. "/" .. (data.minPlayers or 2) .. ")"
+				end
+			end
+		end
 	end)
 	
 	-- Update Players (track if local player is in the game)
@@ -1253,7 +1280,7 @@ if remotes then
 		end
 	end)
 	
-	-- Start Countdown
+	-- Start Countdown - Use "Game starting in: X" format; LobbyUpdate provides backup for late joiners
 	remotes:WaitForChild("StartCountdown").OnClientEvent:Connect(function(seconds)
 		StopDotAnimation()
 		StopCountdown()
@@ -1267,7 +1294,7 @@ if remotes then
 				if currentState ~= "Starting" then
 					break
 				end
-				statusLabel.Text = tostring(i)
+				statusLabel.Text = "Game starting in: " .. tostring(i)
 				task.wait(1)
 			end
 			-- Only clear if we finished naturally and still in Starting state
